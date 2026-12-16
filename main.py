@@ -12,6 +12,15 @@ DAY_MAP = {
     "Четверг": 3, "Пятница": 4, "Суббота": 5
 }
 
+def parse_bsuir_date(value):
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        return datetime.datetime.strptime(value.strip(), "%d.%m.%Y").date()
+    except ValueError:
+        return None
+
+
 def generate_ics(group: str, subgroup: int, category: str):
     # Номер текущей недели (1..4)
     try:
@@ -30,7 +39,7 @@ def generate_ics(group: str, subgroup: int, category: str):
     cal.add("version", "2.0")
     cal.add("x-wr-timezone", "Europe/Minsk")
 
-    today = datetime.date.today()
+    today = datetime.datetime.now(TIMEZONE).date()
     monday = today - datetime.timedelta(days=today.weekday())
 
     # Генерируем на 8 недель вперед
@@ -45,7 +54,19 @@ def generate_ics(group: str, subgroup: int, category: str):
             day_date = week_start + datetime.timedelta(days=DAY_MAP[day_name])
 
             for lesson in lessons:
-                if week_num not in lesson.get("weekNumber", []):
+                lesson_date = parse_bsuir_date(lesson.get("dateLesson"))
+                if lesson_date is not None:
+                    if day_date != lesson_date:
+                        continue
+                elif week_num not in (lesson.get("weekNumber") or []):
+                    continue
+
+                start_date = parse_bsuir_date(lesson.get("startLessonDate"))
+                if start_date is not None and day_date < start_date:
+                    continue
+
+                end_date = parse_bsuir_date(lesson.get("endLessonDate"))
+                if end_date is not None and day_date > end_date:
                     continue
 
                 sub = lesson.get("numSubgroup", 0)
