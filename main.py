@@ -15,10 +15,13 @@ DAY_MAP = {
 def parse_bsuir_date(value):
     if not value or not isinstance(value, str):
         return None
-    try:
-        return datetime.datetime.strptime(value.strip(), "%d.%m.%Y").date()
-    except ValueError:
-        return None
+    text = value.strip()
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def build_event(group: str, subgroup: int, day_date: datetime.date, lesson: dict, week_num=None, is_exam: bool = False):
@@ -30,14 +33,16 @@ def build_event(group: str, subgroup: int, day_date: datetime.date, lesson: dict
 
     start_t = lesson.get("startLessonTime")
     end_t = lesson.get("endLessonTime")
-    if not start_t or not end_t:
+    if not start_t:
         return None
 
     sh, sm = map(int, start_t.split(":"))
-    eh, em = map(int, end_t.split(":"))
-
     start_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(sh, sm)))
-    end_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(eh, em)))
+    if end_t:
+        eh, em = map(int, end_t.split(":"))
+        end_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(eh, em)))
+    else:
+        end_dt = start_dt + datetime.timedelta(hours=2)
 
     subject = lesson.get("subject", "Занятие")
     auds = ", ".join(lesson.get("auditories", []))
@@ -153,7 +158,7 @@ def generate_ics(group: str, subgroup: int, category: str):
 
     if category in ("exams", "practicals", "all") and isinstance(exams, list):
         for exam in exams:
-            exam_date = parse_bsuir_date(exam.get("dateLesson"))
+            exam_date = parse_bsuir_date(exam.get("dateLesson")) or parse_bsuir_date(exam.get("startLessonDate"))
             if exam_date is None or exam_date < today:
                 continue
             event = build_event(group, subgroup, exam_date, exam, is_exam=True)
