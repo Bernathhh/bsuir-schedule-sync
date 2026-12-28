@@ -21,6 +21,68 @@ def parse_bsuir_date(value):
         return None
 
 
+def build_event(group: str, subgroup: int, day_date: datetime.date, lesson: dict, week_num=None, is_exam: bool = False):
+    sub = lesson.get("numSubgroup", 0)
+    if sub not in (0, subgroup):
+        return None
+
+    l_type = (lesson.get("lessonTypeAbbrev") or "").strip().upper()
+
+    start_t = lesson.get("startLessonTime")
+    end_t = lesson.get("endLessonTime")
+    if not start_t or not end_t:
+        return None
+
+    sh, sm = map(int, start_t.split(":"))
+    eh, em = map(int, end_t.split(":"))
+
+    start_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(sh, sm)))
+    end_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(eh, em)))
+
+    subject = lesson.get("subject", "Занятие")
+    auds = ", ".join(lesson.get("auditories", []))
+
+    full_teachers = []
+    for t in lesson.get("employees", []):
+        last_name = t.get("lastName", "").strip()
+        first_name = t.get("firstName", "").strip()
+        middle_name = t.get("middleName", "").strip()
+
+        full_name = f"{last_name} {first_name} {middle_name}".strip()
+        if full_name:
+            full_teachers.append(full_name)
+
+    event = Event()
+
+    if is_exam and l_type:
+        summary = f"[{l_type.capitalize()}] {subject}"
+    else:
+        summary = subject
+    if auds:
+        summary += f" ({auds})"
+
+    event.add("summary", summary)
+    event.add("dtstart", start_dt)
+    event.add("dtend", end_dt)
+
+    clean_subj = "".join(c for c in subject if c.isalnum())[:10]
+    uid_suffix = f"_{l_type}" if is_exam and l_type else ""
+    event.add("uid", f"{group}_{sub}_{day_date}_{sh}{sm}_{clean_subj}{uid_suffix}@bsuir")
+
+    desc = [f"Тип: {l_type}", f"Предмет: {subject}"]
+    if full_teachers:
+        desc.append(f"Преподаватель: {', '.join(full_teachers)}")
+    desc.append(f"Подгруппа: {sub if sub != 0 else 'Вся группа'}")
+    if week_num is not None:
+        desc.append(f"Неделя: {week_num}")
+    event.add("description", "\n".join(desc))
+
+    if auds:
+        event.add("location", f"ауд. {auds}, БГУИР")
+
+    return event
+
+
 def generate_ics(group: str, subgroup: int, category: str):
     # Номер текущей недели (1..4)
     try:
@@ -32,7 +94,10 @@ def generate_ics(group: str, subgroup: int, category: str):
     # Загрузка расписания
     url = f"https://iis.bsuir.by/api/v1/schedule?studentGroup={group}"
     res = requests.get(url, timeout=7).json()
-    schedules = res.get("schedules", {})
+    schedules = res.get("schedules") or {}
+    exams = res.get("exams") or []
+    semester_start = parse_bsuir_date(res.get("startDate"))
+    semester_end = parse_bsuir_date(res.get("endDate"))
 
     cal = Calendar()
     cal.add("prodid", f"-//BSUIR//{group}//RU")
@@ -42,98 +107,57 @@ def generate_ics(group: str, subgroup: int, category: str):
     today = datetime.datetime.now(TIMEZONE).date()
     monday = today - datetime.timedelta(days=today.weekday())
 
-    # Генерируем на 8 недель вперед
-    for week_offset in range(8):
-        week_start = monday + datetime.timedelta(weeks=week_offset)
-        week_num = ((current_week - 1 + week_offset) % 4) + 1
+    if category != "exams":
+        # Генерируем на 8 недель вперед
+        for week_offset in range(8):
+            week_start = monday + datetime.timedelta(weeks=week_offset)
+            week_num = ((current_week - 1 + week_offset) % 4) + 1
 
-        for day_name, lessons in schedules.items():
-            if day_name not in DAY_MAP or not isinstance(lessons, list):
-                continue
-            
-            day_date = week_start + datetime.timedelta(days=DAY_MAP[day_name])
+            for day_name, lessons in schedules.items():
+                if day_name not in DAY_MAP or not isinstance(lessons, list):
+                    continue
 
-            for lesson in lessons:
-                lesson_date = parse_bsuir_date(lesson.get("dateLesson"))
-                if lesson_date is not None:
-                    if day_date != lesson_date:
+                day_date = week_start + datetime.timedelta(days=DAY_MAP[day_name])
+                if semester_start is not None and day_date < semester_start:
+                    continue
+                if semester_end is not None and day_date > semester_end:
+                    continue
+
+                for lesson in lessons:
+                    lesson_date = parse_bsuir_date(lesson.get("dateLesson"))
+                    if lesson_date is not None:
+                        if day_date != lesson_date:
+                            continue
+                    elif week_num not in (lesson.get("weekNumber") or []):
                         continue
-                elif week_num not in (lesson.get("weekNumber") or []):
-                    continue
 
-                start_date = parse_bsuir_date(lesson.get("startLessonDate"))
-                if start_date is not None and day_date < start_date:
-                    continue
+                    start_date = parse_bsuir_date(lesson.get("startLessonDate"))
+                    if start_date is not None and day_date < start_date:
+                        continue
 
-                end_date = parse_bsuir_date(lesson.get("endLessonDate"))
-                if end_date is not None and day_date > end_date:
-                    continue
+                    end_date = parse_bsuir_date(lesson.get("endLessonDate"))
+                    if end_date is not None and day_date > end_date:
+                        continue
 
-                sub = lesson.get("numSubgroup", 0)
-                if sub not in (0, subgroup):
-                    continue
+                    l_type = (lesson.get("lessonTypeAbbrev") or "").strip().upper()
+                    if category == "lectures" and "ЛК" not in l_type:
+                        continue
+                    elif category == "labs" and "ЛР" not in l_type:
+                        continue
+                    elif category == "practicals" and ("ЛК" in l_type or "ЛР" in l_type):
+                        continue
 
-                l_type = (lesson.get("lessonTypeAbbrev") or "").strip().upper()
+                    event = build_event(group, subgroup, day_date, lesson, week_num=week_num)
+                    if event is not None:
+                        cal.add_component(event)
 
-                # Фильтрация по типу
-                if category == "lectures" and "ЛК" not in l_type:
-                    continue
-                elif category == "labs" and "ЛР" not in l_type:
-                    continue
-                elif category == "practicals" and ("ЛК" in l_type or "ЛР" in l_type):
-                    continue
-
-                start_t = lesson.get("startLessonTime")
-                end_t = lesson.get("endLessonTime")
-                if not start_t or not end_t:
-                    continue
-
-                sh, sm = map(int, start_t.split(":"))
-                eh, em = map(int, end_t.split(":"))
-
-                start_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(sh, sm)))
-                end_dt = TIMEZONE.localize(datetime.datetime.combine(day_date, datetime.time(eh, em)))
-
-                subject = lesson.get("subject", "Занятие")
-                auds = ", ".join(lesson.get("auditories", []))
-
-                # Полное ФИО преподавателей
-                full_teachers = []
-                for t in lesson.get("employees", []):
-                    last_name = t.get("lastName", "").strip()
-                    first_name = t.get("firstName", "").strip()
-                    middle_name = t.get("middleName", "").strip()
-                    
-                    full_name = f"{last_name} {first_name} {middle_name}".strip()
-                    if full_name:
-                        full_teachers.append(full_name)
-
-                event = Event()
-
-                # Название без [ЛК] / [ЛР] / [ПЗ]
-                summary = subject
-                if auds:
-                    summary += f" ({auds})"
-
-                event.add("summary", summary)
-                event.add("dtstart", start_dt)
-                event.add("dtend", end_dt)
-
-                # UID
-                clean_subj = "".join(c for c in subject if c.isalnum())[:10]
-                event.add("uid", f"{group}_{sub}_{day_date}_{sh}{sm}_{clean_subj}@bsuir")
-
-                # Описание
-                desc = [f"Тип: {l_type}", f"Предмет: {subject}"]
-                if full_teachers:
-                    desc.append(f"Преподаватель: {', '.join(full_teachers)}")
-                desc.append(f"Подгруппа: {sub if sub != 0 else 'Вся группа'}")
-                desc.append(f"Неделя: {week_num}")
-                event.add("description", "\n".join(desc))
-
-                if auds:
-                    event.add("location", f"ауд. {auds}, БГУИР")
-
+    if category in ("exams", "practicals", "all") and isinstance(exams, list):
+        for exam in exams:
+            exam_date = parse_bsuir_date(exam.get("dateLesson"))
+            if exam_date is None or exam_date < today:
+                continue
+            event = build_event(group, subgroup, exam_date, exam, is_exam=True)
+            if event is not None:
                 cal.add_component(event)
 
     return cal.to_ical()
