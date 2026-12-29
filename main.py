@@ -44,14 +44,14 @@ def build_event(group: str, subgroup: int, day_date: datetime.date, lesson: dict
     else:
         end_dt = start_dt + datetime.timedelta(hours=2)
 
-    subject = lesson.get("subject", "Занятие")
-    auds = ", ".join(lesson.get("auditories", []))
+    subject = lesson.get("subject") or "Занятие"
+    auds = ", ".join(lesson.get("auditories") or [])
 
     full_teachers = []
-    for t in lesson.get("employees", []):
-        last_name = t.get("lastName", "").strip()
-        first_name = t.get("firstName", "").strip()
-        middle_name = t.get("middleName", "").strip()
+    for t in (lesson.get("employees") or []):
+        last_name = (t.get("lastName") or "").strip()
+        first_name = (t.get("firstName") or "").strip()
+        middle_name = (t.get("middleName") or "").strip()
 
         full_name = f"{last_name} {first_name} {middle_name}".strip()
         if full_name:
@@ -98,7 +98,8 @@ def generate_ics(group: str, subgroup: int, category: str):
 
     # Загрузка расписания
     url = f"https://iis.bsuir.by/api/v1/schedule?studentGroup={group}"
-    res = requests.get(url, timeout=7).json()
+    resp = requests.get(url, timeout=7)
+    res = resp.json() if resp.ok and resp.text.strip() else {}
     schedules = res.get("schedules") or {}
     next_schedules = res.get("nextSchedules") or {}
     exams = res.get("exams") or []
