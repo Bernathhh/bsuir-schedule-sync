@@ -100,6 +100,7 @@ def generate_ics(group: str, subgroup: int, category: str):
     url = f"https://iis.bsuir.by/api/v1/schedule?studentGroup={group}"
     res = requests.get(url, timeout=7).json()
     schedules = res.get("schedules") or {}
+    next_schedules = res.get("nextSchedules") or {}
     exams = res.get("exams") or []
     semester_start = parse_bsuir_date(res.get("startDate"))
     semester_end = parse_bsuir_date(res.get("endDate"))
@@ -112,21 +113,23 @@ def generate_ics(group: str, subgroup: int, category: str):
     today = datetime.datetime.now(TIMEZONE).date()
     monday = today - datetime.timedelta(days=today.weekday())
 
-    if category != "exams":
-        # Генерируем на 8 недель вперед
-        for week_offset in range(8):
+    def add_schedule_block(schedule_dict, check_semester_bounds: bool):
+        if not isinstance(schedule_dict, dict):
+            return
+        for week_offset in range(16):
             week_start = monday + datetime.timedelta(weeks=week_offset)
             week_num = ((current_week - 1 + week_offset) % 4) + 1
 
-            for day_name, lessons in schedules.items():
+            for day_name, lessons in schedule_dict.items():
                 if day_name not in DAY_MAP or not isinstance(lessons, list):
                     continue
 
                 day_date = week_start + datetime.timedelta(days=DAY_MAP[day_name])
-                if semester_start is not None and day_date < semester_start:
-                    continue
-                if semester_end is not None and day_date > semester_end:
-                    continue
+                if check_semester_bounds:
+                    if semester_start is not None and day_date < semester_start:
+                        continue
+                    if semester_end is not None and day_date > semester_end:
+                        continue
 
                 for lesson in lessons:
                     lesson_date = parse_bsuir_date(lesson.get("dateLesson"))
@@ -155,6 +158,10 @@ def generate_ics(group: str, subgroup: int, category: str):
                     event = build_event(group, subgroup, day_date, lesson, week_num=week_num)
                     if event is not None:
                         cal.add_component(event)
+
+    if category != "exams":
+        add_schedule_block(schedules, check_semester_bounds=True)
+        add_schedule_block(next_schedules, check_semester_bounds=False)
 
     if category in ("exams", "practicals", "all") and isinstance(exams, list):
         for exam in exams:
